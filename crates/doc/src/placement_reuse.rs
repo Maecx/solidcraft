@@ -1630,6 +1630,7 @@ pub(super) fn same_feature(a: &Feature, b: &Feature) -> bool {
         numbered_piece_order,
         piece_axes,
         name_kept_by,
+        copy_pieces,
         section_face_order,
         section_whole_sides,
         equal_piece_by_place,
@@ -1685,6 +1686,7 @@ pub(super) fn same_feature(a: &Feature, b: &Feature) -> bool {
         && *numbered_piece_order == b.numbered_piece_order
         && *piece_axes == b.piece_axes
         && *name_kept_by == b.name_kept_by
+        && *copy_pieces == b.copy_pieces
         && *section_face_order == b.section_face_order
         && *section_whole_sides == b.section_whole_sides
         && *equal_piece_by_place == b.equal_piece_by_place

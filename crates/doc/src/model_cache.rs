@@ -1982,6 +1982,7 @@ impl SavedModel {
                 legacy_picks: BTreeMap::new(),
                 // Nor the pieces a cut named by size: a saved model's pieces carry no lineage to choose them again.
                 name_kept_by: BTreeMap::new(),
+                copy_pieces: BTreeMap::new(),
                 // What a cut was drawn as is read by the evaluation that made it.
                 cut_extents: BTreeMap::new(),
                 // Fold replay falls back to `sources` (pre-fold state) when opened from cache.

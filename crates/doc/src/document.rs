@@ -6861,6 +6861,13 @@ pub struct PatternStep(pub FeatureId, pub usize, pub usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CopyLevel(pub FeatureId, pub usize, pub usize);
 
+/// What a stored name of a Pattern or Mirror of features is for ([`Feature::copy_pieces`]): the
+/// feature that made the body copied, the number of the copy (`k` in `F1:top@F7.k`; 0: the body
+/// itself, that a copied cut split), and for a copy in pieces a face that of them only this one has.
+/// The first of its pieces has the copy's name. A copy in one piece has no face here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyPiece(pub FeatureId, pub usize, pub String);
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PatternAddress {
@@ -8284,6 +8291,12 @@ pub struct Feature {
     /// which piece kept the name (#37253).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_kept_by: Option<Vec<(u64, String)>>,
+    /// What each name in `body_names` of a Pattern or Mirror of features is for (#39993): the copy, or
+    /// the loose piece a copied cut split off it. By its place alone a name goes to another body
+    /// once the cut leaves another piece of each copy. Stored from the first time a copy is in
+    /// pieces; empty before then, in designs saved before it, and for names given with the feature.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copy_pieces: Vec<CopyPiece>,
     /// A Frame Member's tube faces are named by the section segment or cap each was built from
     /// (`<line>:face:<k>`, #23812), each tube's after its own line, instead of `face:<k>` in the
     /// kernel's face order. That order can change with a tube's length, and every tube had the
@@ -8603,6 +8616,53 @@ impl Feature {
             _ => Default::default(),
         };
         (0..count.saturating_add(skip.len())).filter(|k| !skip.contains(&(*k as u64))).take(count).collect()
+    }
+
+    /// What each of `body_names` is for, while each has its entry.
+    pub(crate) fn stored_copy_pieces(&self) -> &[CopyPiece] {
+        if self.copy_pieces.len() == self.body_names.len() { &self.copy_pieces } else { &[] }
+    }
+
+    /// Store `made`, the names of the bodies this Pattern or Mirror of features made, with what each is
+    /// (`is`, `ModelState::copy_pieces`), in the order the model lists them. A body that is not there now
+    /// keeps its name and entry after them, or in its own place where `layout` leaves it free. The
+    /// requested names move with the names. Whether anything changed.
+    pub fn store_copy_pieces(&mut self, made: &[&str], is: &[CopyPiece], layout: Option<&crate::PatternBodyLayout>) -> bool {
+        if made.len() != is.len() {
+            return false;
+        }
+        let slots: Vec<usize> = match self.fits_layout(made.len(), layout) {
+            Some(layout) => layout.made_slots.clone(),
+            None => (0..made.len()).collect(),
+        };
+        let known = !self.stored_copy_pieces().is_empty();
+        let request = |k: usize| self.requested_body_names.get(k).cloned().unwrap_or_default();
+        let mut entries: std::collections::BTreeMap<usize, (String, CopyPiece, String)> = Default::default();
+        let mut moved = std::collections::HashSet::new();
+        for ((name, piece), slot) in made.iter().zip(is).zip(slots) {
+            let was = if known { self.body_names.iter().position(|stored| stored == name) } else { Some(slot) };
+            moved.extend(was);
+            entries.insert(slot, (name.to_string(), piece.clone(), was.map(request).unwrap_or_default()));
+        }
+        for (k, name) in self.body_names.iter().enumerate().filter(|(k, name)| !moved.contains(k) && !name.trim().is_empty()) {
+            let end = entries.last_key_value().map_or(0, |(last, _)| last.saturating_add(1));
+            let slot = if entries.contains_key(&k) { end } else { k };
+            let piece = if known { self.copy_pieces.get(k).cloned().unwrap_or_default() } else { CopyPiece::default() };
+            entries.insert(slot, (name.clone(), piece, request(k)));
+        }
+        let end = entries.last_key_value().map_or(0, |(last, _)| last.saturating_add(1));
+        let (mut names, mut pieces, mut requests) = (Vec::new(), Vec::new(), Vec::new());
+        for (name, piece, request) in (0..end).map(|slot| entries.remove(&slot).unwrap_or_default()) {
+            names.push(name);
+            pieces.push(piece);
+            requests.push(request);
+        }
+        let requests = Self::requests(&requests);
+        if names == self.body_names && pieces == self.copy_pieces && requests == self.requested_body_names {
+            return false;
+        }
+        (self.body_names, self.copy_pieces, self.requested_body_names) = (names, pieces, requests);
+        true
     }
 
     /// Keep `made`, the names the feature's bodies have now (in the order it builds them), as
@@ -12285,6 +12345,7 @@ impl Document {
             numbered_piece_order: false,
             piece_axes: Vec::new(),
             name_kept_by: None,
+            copy_pieces: Vec::new(),
             section_face_order: false,
             section_whole_sides: false,
             equal_piece_by_place: false,

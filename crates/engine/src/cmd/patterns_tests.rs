@@ -9793,6 +9793,220 @@ fn a_pattern_of_a_splitting_combine_saved_by_0_69_0_opens_with_its_six_bodies() 
     assert_eq!(bodies_by_place(&s), plates_in_a_row(3), "computed");
 }
 
+/// The plate and post of #39993: a 40 × 40 × 5 plate (`P0`) and a 20 × 7 post through it with a
+/// 2 × 2 hole (`Hole1`) and a 3 × 2 hole (`Hole2`), cut out of the plate by a Combine (`C1`). The
+/// plate keeps 8000 - 20 · 7 · 5 = 7300 mm³, and each hole leaves a loose block in it: 20 mm³ at
+/// x = 10 and 30 mm³ at x = 20. The holes named in `without` are suppressed when `copy` runs, and
+/// switched on again by the test.
+fn plate_and_post_with_two_holes(without: &[&str], copy: impl FnOnce(&mut Session)) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"name": "P0", "length": 40, "width": 40, "height": 5, "body_name": "Plate"}));
+    let post = json!({"name": "PegF", "corner": [8, 6, -5], "length": 20, "width": 7, "height": 20, "operation": "new_body", "body_name": "Peg"});
+    run(&mut s, "solid.box", post);
+    for (name, x, length) in [("Hole1", 10, 2), ("Hole2", 20, 3)] {
+        let hole = json!({"name": name, "corner": [x, 9, -6], "length": length, "width": 2, "height": 40, "operation": "cut", "targets": ["Peg"]});
+        run(&mut s, "solid.box", hole);
+    }
+    run(&mut s, "solid.combine", json!({"target": "Plate", "tools": ["Peg"], "operation": "cut", "keep_tools": false, "name": "C1"}));
+    for hole in without {
+        suppress(&mut s, hole, true);
+    }
+    copy(&mut s);
+    s
+}
+
+fn suppress(s: &mut Session, feature: &str, suppressed: bool) {
+    run(s, "timeline.suppress", json!({"feature": feature, "suppressed": suppressed}));
+}
+
+fn row_of(s: &mut Session, features: &[&str], count: &str) {
+    run(
+        s,
+        "solid.pattern.rectangular",
+        json!({"features": features, "dir1": [1, 0, 0], "count1": count, "spacing1": 100, "join": false, "name": "Row"}),
+    );
+}
+
+/// The bodies of `was` have the names they had, `more` new ones have names of their own, and that
+/// stays so through Compute All and in the design saved and opened again.
+fn keep_their_names(s: &mut Session, was: &[(i64, String, i64)], more: usize, when: &str) {
+    no_errors(s, when);
+    let now = bodies_by_place(s);
+    for body in was {
+        assert!(now.contains(body), "{when}: {body:?} is not among {now:?}");
+    }
+    let names: std::collections::BTreeSet<&String> = now.iter().map(|(_, name, _)| name).collect();
+    assert_eq!((now.len(), names.len()), (was.len() + more, was.len() + more), "{when}: {now:?}");
+    run(s, "timeline.compute_all", json!({}));
+    no_errors(s, when);
+    assert_eq!(bodies_by_place(s), now, "{when}, computed");
+    let again = reopened(s);
+    no_errors(&again, when);
+    assert_eq!(bodies_by_place(&again), now, "{when}, reopened");
+}
+
+/// #39993: a pattern was made while the cut left one loose block in each plate. When the post's
+/// second hole comes back each plate has two, and the third plate took the name of the second one's
+/// block, so a step on `Plate (3)` failed. Each body that was there keeps its name, whichever hole
+/// comes back, and so does a block that was renamed; a 5 × 5 hole in the third plate stays in it
+/// (7300 - 125 = 7175 mm³).
+#[test]
+fn copies_keep_their_names_when_a_cut_starts_to_leave_another_piece() {
+    for (late, other) in [("Hole2", 10), ("Hole1", 20)] {
+        let mut s = plate_and_post_with_two_holes(&[late], |s| row_of(s, &["P0", "C1"], "3"));
+        run(&mut s, "body.rename", json!({"body": "Plate (2) (1)", "name": "Chip"}));
+        let hole =
+            json!({"corner": [205, 25, -1], "length": 5, "width": 5, "height": 10, "operation": "cut", "targets": ["Plate (3)"], "name": "Hole3"});
+        run(&mut s, "solid.box", hole);
+        let was = bodies_by_place(&s);
+        let named: Vec<(i64, &str)> = was.iter().map(|(x, name, _)| (*x, name.as_str())).collect();
+        let blocks = [other, 100 + other, 200 + other];
+        let want =
+            [(0, "Plate"), (blocks[0], "Plate (1)"), (100, "Plate (2)"), (blocks[1], "Chip"), (200, "Plate (3)"), (blocks[2], "Plate (3) (1)")];
+        assert_eq!(named, want, "{late} suppressed");
+        assert_eq!(was[4].2, 7175, "{late}: the third plate has the hole");
+        suppress(&mut s, late, false);
+        // The Combine itself names the plate's blocks in their order, without a pattern too, so
+        // the plate's block 2 keeps its name only while block 1 is there.
+        let kept: Vec<_> = was.iter().filter(|(x, ..)| late == "Hole2" || *x != other).cloned().collect();
+        keep_their_names(&mut s, &kept, 9 - kept.len(), &format!("{late} back"));
+        let both = bodies_by_place(&s);
+        // The blocks that go and come back have the names they had too.
+        suppress(&mut s, late, true);
+        keep_their_names(&mut s, &was, 0, &format!("{late} suppressed again"));
+        suppress(&mut s, late, false);
+        assert_eq!(bodies_by_place(&s), both, "{late} back again");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(bodies_by_place(&s), was, "{late} undone");
+        run(&mut s, "edit.redo", json!({}));
+        assert_eq!(bodies_by_place(&s), both, "{late} redone");
+    }
+}
+
+/// #39993 by a second Combine: its 6 × 6 post (`Peg2`, x 30..36) has a 2 × 2 hole that is
+/// suppressed when the row is made, or the first Combine's hole is. The two designs store the same
+/// names once their loose blocks are named alike, and each block keeps its own.
+#[test]
+fn copies_keep_their_names_when_a_second_combine_starts_to_split_them() {
+    for late in ["Hole1", "Hole3"] {
+        let mut s = plate_and_post_with_two_holes(&["Hole2"], |s| {
+            let post =
+                json!({"name": "Peg2F", "corner": [30, 20, -5], "length": 6, "width": 6, "height": 20, "operation": "new_body", "body_name": "Peg2"});
+            run(s, "solid.box", post);
+            let hole =
+                json!({"name": "Hole3", "corner": [32, 22, -6], "length": 2, "width": 2, "height": 40, "operation": "cut", "targets": ["Peg2"]});
+            run(s, "solid.box", hole);
+            run(s, "solid.combine", json!({"target": "Plate", "tools": ["Peg2"], "operation": "cut", "keep_tools": false, "name": "C2"}));
+            suppress(s, late, true);
+            row_of(s, &["P0", "C1", "C2"], "3");
+        });
+        let blocks: Vec<String> = bodies_by_place(&s).into_iter().filter(|(x, _, size)| *x > 100 && *size < 100).map(|(_, name, _)| name).collect();
+        for (block, name) in blocks.iter().zip(["Chip", "Chip 2"]) {
+            run(&mut s, "body.rename", json!({"body": block, "name": name}));
+        }
+        let was = bodies_by_place(&s);
+        assert_eq!(was.len(), 6, "{late} suppressed: {was:?}");
+        suppress(&mut s, late, false);
+        keep_their_names(&mut s, &was, 3, &format!("{late} back"));
+    }
+}
+
+/// #39993 where the cut left no loose block when the row was made, and leaves two at once: the
+/// original's second block was named `Plate (2)`, as the first copy was.
+#[test]
+fn copies_keep_their_names_when_a_cut_starts_to_leave_two_pieces_at_once() {
+    let mut s = plate_and_post_with_two_holes(&["Hole1", "Hole2"], |s| row_of(s, &["P0", "C1"], "3"));
+    let was = bodies_by_place(&s);
+    assert_eq!(was.len(), 3, "{was:?}");
+    run(&mut s, "timeline.suppress", json!({"features": ["Hole1", "Hole2"], "suppressed": false}));
+    keep_their_names(&mut s, &was, 6, "both holes back");
+}
+
+/// #39993 with the count changed after the cut started to leave another piece, and by a Mirror.
+#[test]
+fn copies_of_plates_with_more_pieces_keep_their_names_when_the_count_changes_and_in_a_mirror() {
+    let mut s = plate_and_post_with_two_holes(&["Hole2"], |s| {
+        run(s, "parameters.add", json!({"name": "n", "expression": "3", "unit": "none"}));
+        row_of(s, &["P0", "C1"], "n");
+    });
+    suppress(&mut s, "Hole2", false);
+    let three = bodies_by_place(&s);
+    run(&mut s, "parameters.change", json!({"name": "n", "expression": "4"}));
+    keep_their_names(&mut s, &three, 3, "four plates");
+    let four = bodies_by_place(&s);
+    run(&mut s, "parameters.change", json!({"name": "n", "expression": "2"}));
+    keep_their_names(&mut s, &three[..6], 0, "two plates");
+    run(&mut s, "parameters.change", json!({"name": "n", "expression": "4"}));
+    assert_eq!(bodies_by_place(&s), four, "four plates again");
+
+    let mut s = plate_and_post_with_two_holes(&["Hole2"], |s| {
+        let slab = json!({"name": "S0", "corner": [60, 0, 0], "length": 10, "width": 10, "height": 5, "operation": "new_body", "body_name": "Slab"});
+        run(s, "solid.box", slab);
+        let twin = json!({"features": ["P0", "S0", "C1"], "plane": {"origin": [-10, 0, 0], "normal": [1, 0, 0]}, "name": "Twin"});
+        run(s, "solid.mirror", twin);
+    });
+    let was = bodies_by_place(&s);
+    suppress(&mut s, "Hole2", false);
+    keep_their_names(&mut s, &was, 2, "the mirrored plate");
+}
+
+/// A design saved before #39993 has no record of its copies' pieces. It opens with the names it was
+/// saved with, and its copies keep them once the cut leaves another piece.
+#[test]
+fn a_design_saved_without_the_record_of_its_copies_pieces_keeps_their_names() {
+    let mut s = plate_and_post_with_two_holes(&["Hole2"], |s| row_of(s, &["P0", "C1"], "3"));
+    let was = bodies_by_place(&s);
+    let mut saved: Value = serde_json::from_str(&s.doc.to_json()).unwrap();
+    for f in saved["features"].as_array_mut().unwrap() {
+        f.as_object_mut().unwrap().remove("copy_pieces");
+    }
+    s = Session::new(solidcraft_doc::Document::from_json(&saved.to_string()).unwrap());
+    // As when a file is opened: the record is stored from the first build.
+    s.pin_body_names();
+    assert_eq!(bodies_by_place(&s), was, "opened");
+    suppress(&mut s, "Hole2", false);
+    keep_their_names(&mut s, &was, 3, "opened, Hole2 back");
+}
+
+/// The same in `pattern-of-a-splitting-combine-0.69.0.sc`, saved by that release: a second hole in the
+/// post, 1 × 1 beside the first, leaves a second block of 5 mm³ in each plate.
+#[test]
+fn a_row_saved_by_0_69_0_keeps_its_names_when_the_cut_leaves_another_piece() {
+    for settled in [true, false] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/pattern-of-a-splitting-combine-0.69.0.sc");
+        let mut s = Session::default();
+        run(&mut s, "doc.open", json!({"path": path}));
+        // Edited at once, before the rebuild beside the window is taken, or after it.
+        if settled {
+            s.settle_recheck(true);
+        }
+        run(&mut s, "timeline.rollback", json!({"position": 3}));
+        let hole = json!({"corner": [22.5, 22, -6], "length": 1, "width": 1, "height": 40, "operation": "cut", "targets": ["Peg"], "name": "Hole2"});
+        run(&mut s, "solid.box", hole);
+        run(&mut s, "timeline.rollback", json!({}));
+        keep_their_names(&mut s, &plates_in_a_row(3), 3, &format!("a second hole, settled: {settled}"));
+    }
+}
+
+/// #39993 for a pasted pattern, and for feature numbers past 9: the faces of the pasted Hole2 (`F10:+x`)
+/// come before those of the post (`F8:+x`) in the order of names, so its block was taken for the copy
+/// and the plate for a piece of it. The plates and blocks of both rows keep their names. Of the pasted
+/// plate's own blocks the Combine names the first one in that order.
+#[test]
+fn pasted_copies_keep_their_names_when_their_cut_starts_to_leave_another_piece() {
+    let mut s = plate_and_post_with_two_holes(&["Hole2"], |s| row_of(s, &["P0", "C1"], "3"));
+    run(&mut s, "timeline.copy", json!({"features": ["P0", "PegF", "Hole1", "Hole2", "C1", "Row"]}));
+    let pasted = run(&mut s, "timeline.paste", json!({"translate": [0, 100, 0]}));
+    assert_eq!(pasted["errors"], json!([]), "{pasted}");
+    suppress(&mut s, "Hole2 (2)", true);
+    let was = bodies_by_place(&s);
+    assert_eq!(was.len(), 12, "{was:?}");
+    suppress(&mut s, "Hole2 (2)", false);
+    let kept: Vec<_> = was.iter().filter(|(_, name, _)| name != "Plate (1)(2)").cloned().collect();
+    assert_eq!(kept.len(), 11, "{was:?}");
+    keep_their_names(&mut s, &kept, 4, "the pasted Hole2 back");
+}
+
 /// #18048: a pattern of a Draft drafts the copied face where the draft finds it now. The pad's
 /// side at x = 30 is drafted 5 deg about its bottom edge and the pad and draft are patterned
 /// 50 apart; making the pad 30 long moves that side to x = 40, so the copy's side is at x = 90,

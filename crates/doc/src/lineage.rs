@@ -3221,7 +3221,7 @@ fn names_as_saved(b: &crate::ModelBody, feature: &crate::Feature) -> Arc<Vec<Str
 }
 
 /// The face names of piece `b` as `origin`, the feature that made it, names them.
-fn named_faces(b: &crate::ModelBody, origin: &Arc<crate::naming::NamingOrigin>) -> Arc<Vec<String>> {
+pub(crate) fn named_faces(b: &crate::ModelBody, origin: &Arc<crate::naming::NamingOrigin>) -> Arc<Vec<String>> {
     let mut named = b.clone();
     named.names = crate::naming::NameCell::traced(Some(origin.clone()), b.lineage());
     names_as_saved(&named, &origin.feature)

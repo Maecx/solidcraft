@@ -2665,6 +2665,12 @@ impl ModelState {
         self.name_kept_by.get(&feature).map(Vec::as_slice)
     }
 
+    /// What each body Pattern or Mirror `feature` made is, in their order, once a copied cut split one,
+    /// as [`crate::Feature::copy_pieces`] stores it. `None` where the evaluation does not say.
+    pub fn copy_pieces(&self, feature: u64) -> Option<&[crate::CopyPiece]> {
+        self.copy_pieces.get(&feature).map(Vec::as_slice)
+    }
+
     pub fn pattern_body_layout(&self, feature: u64) -> Option<&PatternBodyLayout> {
         self.pattern_body_layouts.get(&feature)
     }
@@ -2899,6 +2905,9 @@ pub struct ModelState {
     /// The session stores it in a cut whose record is empty ([`crate::Feature::name_kept_by`]), and in
     /// a join of an older design without one, for which this is the piece that has the name.
     pub(crate) name_kept_by: BTreeMap<u64, Vec<(u64, String)>>,
+    /// What each body a Pattern or Mirror of features made is, in their order (by feature id), once a
+    /// copied cut split one ([`copy_pieces`]). The session stores it ([`crate::Feature::copy_pieces`]).
+    copy_pieces: BTreeMap<u64, Vec<crate::CopyPiece>>,
     /// Each extrude that cut or intersected a sheet made from surfaces, as drawn (by feature id):
     /// its sketch plane and the interval along the plane's normal it ran over. A pocket it leaves
     /// is as deep as the extrude ran from the panel's face (see `sheet_surface_cuts`).
@@ -3107,6 +3116,7 @@ impl ModelState {
             member_ends,
             legacy_picks,
             name_kept_by,
+            copy_pieces,
             cut_extents,
             fold_runs,
             hole_start_moved,
@@ -3158,6 +3168,7 @@ impl ModelState {
             member_ends: member_ends.clone(),
             legacy_picks: legacy_picks.clone(),
             name_kept_by: name_kept_by.clone(),
+            copy_pieces: copy_pieces.clone(),
             cut_extents: cut_extents.clone(),
             fold_runs: fold_runs.clone(),
             hole_start_moved: hole_start_moved.clone(),
@@ -3355,6 +3366,7 @@ impl ModelState {
             None => self.name_kept_by.remove(&f.id),
             Some(kept_by) => self.name_kept_by.insert(f.id, kept_by),
         };
+        copy_pieces::settle(self, f, &origin);
         // What a cut that split a body says, with the pieces named as they are now (#29302).
         let names_before: Option<Vec<String>> =
             (self.bodies.len() > before.bodies.len() && takes_material(doc, f, 0)).then(|| before.bodies.iter().map(|b| b.name.clone()).collect());
@@ -7616,6 +7628,7 @@ fn same_import_but_text(a: &Feature, b: &Feature) -> bool {
         numbered_piece_order,
         piece_axes,
         name_kept_by,
+        copy_pieces,
         section_face_order,
         section_whole_sides,
         equal_piece_by_place,
@@ -7676,6 +7689,7 @@ fn same_import_but_text(a: &Feature, b: &Feature) -> bool {
         && *numbered_piece_order == b.numbered_piece_order
         && *piece_axes == b.piece_axes
         && *name_kept_by == b.name_kept_by
+        && *copy_pieces == b.copy_pieces
         && *section_face_order == b.section_face_order
         && *section_whole_sides == b.section_whole_sides
         && *equal_piece_by_place == b.equal_piece_by_place
@@ -10634,6 +10648,8 @@ struct ModelChange {
     plane_trim_pieces: Option<Vec<(String, PlaneTrimPiece)>>,
     /// The piece a Split Body gave the body's name.
     name_kept_by: Option<Vec<(u64, String)>>,
+    /// What the bodies of a Pattern or Mirror are.
+    copy_pieces: Option<Vec<crate::CopyPiece>>,
     /// A body Pattern's sources it left out.
     pattern_left_out: Option<Vec<usize>>,
     /// An in-place Move's record.
@@ -11207,6 +11223,7 @@ impl ModelState {
             && others_same(&self.mating, &before.mating, feature)
             && others_same(&self.plane_trim_pieces, &before.plane_trim_pieces, feature)
             && others_same(&self.name_kept_by, &before.name_kept_by, feature)
+            && others_same(&self.copy_pieces, &before.copy_pieces, feature)
             && others_same(&self.pattern_left_out, &before.pattern_left_out, feature)
             && others_same(&self.moved, &before.moved, feature)
             && others_same(&self.pattern_body_layouts, &before.pattern_body_layouts, feature)
@@ -11292,6 +11309,7 @@ impl ModelState {
             mating: self.mating.get(&feature).cloned(),
             plane_trim_pieces: self.plane_trim_pieces.get(&feature).cloned(),
             name_kept_by: self.name_kept_by.get(&feature).cloned(),
+            copy_pieces: self.copy_pieces.get(&feature).cloned(),
             pattern_left_out: self.pattern_left_out.get(&feature).cloned(),
             moved: self.moved.get(&feature).cloned(),
             pattern_body_layout: self.pattern_body_layouts.get(&feature).cloned(),
@@ -11468,6 +11486,10 @@ impl ModelState {
         next.name_kept_by.remove(&feature);
         if let Some(kept_by) = &change.name_kept_by {
             next.name_kept_by.insert(feature, kept_by.clone());
+        }
+        next.copy_pieces.remove(&feature);
+        if let Some(pieces) = &change.copy_pieces {
+            next.copy_pieces.insert(feature, pieces.clone());
         }
         next.pattern_left_out.remove(&feature);
         if let Some(l) = &change.pattern_left_out {
@@ -37347,6 +37369,8 @@ fn replayed_face_owner(st: &ModelState, copies: &[(usize, usize)], at: Vec3) -> 
     hit.ok_or_else(|| DocError::Invalid(format!("no copied body contains the face at {at}")))
 }
 
+#[path = "eval_copy_pieces.rs"]
+mod copy_pieces;
 #[path = "eval_copy_places.rs"]
 mod copy_places;
 use copy_places::CopyNumbers;
@@ -38446,10 +38470,11 @@ fn replay(
 /// "copy 1, its piece, copy 2, its piece" and handed out as "copy 1, copy 2, then the pieces":
 /// the second copy took the name of the first one's piece (#38529). Nothing changes where every
 /// body has its stored name already, where no cut split anything, or where the stored names are
-/// older than the split ([`names_stored_after_split`]).
+/// older than the split ([`names_stored_after_split`]). Names stored with what each is for
+/// ([`Feature::copy_pieces`]) are given by that, once every piece is in its place ([`copy_pieces::settle`]).
 fn keep_stored_copy_names(st: &mut ModelState, f: &Feature) {
     // A Join's stored names are those of the pieces it leaves (`join_pattern_copies`).
-    if f.body_names.is_empty() || matches!(f.kind, FeatureKind::Pattern { join: true, .. }) {
+    if f.body_names.is_empty() || matches!(f.kind, FeatureKind::Pattern { join: true, .. }) || !f.stored_copy_pieces().is_empty() {
         return;
     }
     let mut made: Vec<(String, Option<String>)> = Vec::new();
@@ -38471,8 +38496,13 @@ fn keep_stored_copy_names(st: &mut ModelState, f: &Feature) {
     }
     let mut names = BodyNames { taken: outside.iter().map(|n| n.to_string()).collect(), next: std::collections::HashMap::new() };
     let given: Vec<Option<String>> = (0..made.len()).map(|k| stored(k).filter(|n| names.taken.insert(n.to_string())).map(str::to_string)).collect();
-    // A body with no stored name, or whose stored name another feature's body has, keeps the name
-    // it has. One that lost it to the body it is stored for is numbered as a new one is.
+    name_made_bodies(st, f, &made, given, names);
+}
+
+/// Gives each body of `made` (its name and the body it was split off) that `f` made its name in
+/// `given`. One without keeps the name it has unless `names` has that taken: then it is numbered as
+/// a new one is.
+fn name_made_bodies(st: &mut ModelState, f: &Feature, made: &[(String, Option<String>)], given: Vec<Option<String>>, mut names: BodyNames) {
     let mut renamed: BTreeMap<String, String> = BTreeMap::new();
     let mut counter = st.body_counter;
     for ((name, from), given) in made.iter().zip(given) {

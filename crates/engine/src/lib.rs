@@ -6531,6 +6531,7 @@ impl Session {
     /// it reads changed.
     fn pin_body_names_pass(&mut self) {
         self.restore_configuration_body_names();
+        self.number_pieces_past_copies();
         // With no body left and no feature holding a stored name, nothing the reserved numbers
         // guard is left, so the next body starts again at `Body1`.
         if !self.doc.reserved_body_names.is_empty()
@@ -6545,6 +6546,7 @@ impl Session {
         let mut split_pins: Vec<(u64, Vec<String>)> = Vec::new();
         let mut piece_pins: Vec<(u64, Vec<(u64, String)>)> = Vec::new();
         let mut sheet_pins: Vec<(u64, Vec<solidcraft_doc::SheetWalls>)> = Vec::new();
+        let mut copy_pins: Vec<solidcraft_doc::Feature> = Vec::new();
         let mut reserve: Vec<String> = Vec::new();
         // The names of the bodies each feature made, kept with the state they were read from:
         // every command pins, and reading them again searched every result's bodies (features ×
@@ -6612,6 +6614,14 @@ impl Session {
             // A join of an older design that split no body when it opened stores it now.
             if let Some(record) = cmd::piece_names::first_record(&self.doc, f, &r.state) {
                 piece_pins.push((f.id, record));
+            }
+            // Once a copied cut leaves a copy in pieces, each name is stored with what it is for (#39993).
+            if let Some(pieces) = r.state.copy_pieces(f.id) {
+                let mut stored = f.clone();
+                if stored.store_copy_pieces(&made, pieces, layout) {
+                    copy_pins.push(stored);
+                }
+                continue;
             }
             // A pattern of several bodies stores its names source by source, so after its count
             // changes they are stored again as the copies have them now (#12114). Filled in
@@ -6692,7 +6702,7 @@ impl Session {
         }
         let axis_pins = self.piece_axes_to_keep();
         self.made_bodies = made_bodies;
-        let names_stand = pins.is_empty() && kept_pins.is_empty() && split_pins.is_empty() && axis_pins.is_empty();
+        let names_stand = pins.is_empty() && copy_pins.is_empty() && kept_pins.is_empty() && split_pins.is_empty() && axis_pins.is_empty();
         if names_stand && by_place.is_empty() && piece_pins.is_empty() && sheet_pins.is_empty() && reserve.is_empty() {
             return;
         }
@@ -6706,6 +6716,7 @@ impl Session {
             .chain(piece_pins.iter().map(|(id, _)| *id))
             .chain(axis_pins.iter().map(|(id, _)| *id))
             .chain(sheet_pins.iter().map(|(id, _)| *id))
+            .chain(copy_pins.iter().map(|f| f.id))
             .collect();
         let keep = self.model.pinned_prefix(&self.doc, &renamed);
         let doc = self.doc_mut();
@@ -6717,6 +6728,14 @@ impl Session {
                 f.body_names = names;
                 // Stored as the copies have them now: read source by source from here on (#12114).
                 f.pattern_names_in_order = false;
+            }
+        }
+        for stored in copy_pins {
+            if let Some(f) = doc.feature_mut(stored.id) {
+                if stored.body_names.len() == f.body_names.len() && f.copy_pieces.is_empty() {
+                    taken.extend(solidcraft_doc::measurements::renamed_in_place(f.id, &f.body_names, &stored.body_names));
+                }
+                *f = stored;
             }
         }
         for (id, placed) in by_place {

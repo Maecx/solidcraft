@@ -78,6 +78,12 @@ curve the profile segment lies on exactly; nothing is sampled.
   solid cuts, whose inside keeps the name. A copy of a cut, a join or a split carries the record, with
   the ids and face names of the copied features. A cut or a join pasted without the feature that made
   the body chooses the largest piece anew.
+- **Copies in pieces.** A Pattern or Mirror of features stores its bodies' names in `body_names`. Once a
+  copied cut leaves a copy in pieces, `copy_pieces` stores beside each name the feature that made the
+  body copied, the number of the copy and a face that no other piece of that copy has (#39993); the
+  first of a copy's pieces there is the copy. So a cut that later leaves one more piece of each copy
+  gives only that piece a new name.
+  An older design has no such record: its names go by their places until the feature is built.
 
 Names are worked out lazily, on first request, and shared by a body's clones.
 

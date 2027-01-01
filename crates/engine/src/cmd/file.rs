@@ -3350,7 +3350,11 @@ impl OpenedEvaluation {
                     f.name_kept_by.as_ref().is_some_and(Vec::is_empty) || super::piece_names::first_record(&opened.doc, f, &r.state).is_some()
                 })
         };
-        if opened.model.results.iter().any(decides_piece) {
+        // Nor does it say what each name of a pattern's copies is for (#39993).
+        let tells_copies = |r: &solidcraft_doc::FeatureResult| {
+            r.state.copy_pieces(r.id).is_some() && opened.doc.feature(r.id).is_some_and(|f| f.copy_pieces.is_empty())
+        };
+        if opened.model.results.iter().any(|r| decides_piece(r) || tells_copies(r)) {
             return None;
         }
         let (saved, pending) = saved_geometry_now(opened, &opened.doc)?;
@@ -5076,19 +5080,20 @@ impl Session {
         // is the one it had at the geometry the design opened with, before an edit moves it.
         whole.pin_dropped_link_names();
         let link_pins = self.dropped_link_pins(&whole);
-        let pins: Vec<(u64, Vec<String>, Vec<String>, [bool; 2])> = whole
+        let pins: Vec<(u64, Vec<String>, Vec<String>, [bool; 2], Vec<solidcraft_doc::CopyPiece>)> = whole
             .doc
             .features
             .iter()
             .filter(|f| {
                 self.doc.feature(f.id).is_some_and(|mine| {
                     mine.body_names != f.body_names
+                        || mine.copy_pieces != f.copy_pieces
                         || mine.kept_names != f.kept_names
                         || mine.pattern_names_in_order != f.pattern_names_in_order
                         || mine.pattern_names_by_place != f.pattern_names_by_place
                 })
             })
-            .map(|f| (f.id, f.body_names.clone(), f.kept_names.clone(), [f.pattern_names_in_order, f.pattern_names_by_place]))
+            .map(|f| (f.id, f.body_names.clone(), f.kept_names.clone(), [f.pattern_names_in_order, f.pattern_names_by_place], f.copy_pieces.clone()))
             .collect();
         // What a cut past the marker decided the first time it split bodies (#29302), the piece
         // that kept the name or the face order (`None`), stored only in a record still empty here.
@@ -5123,10 +5128,11 @@ impl Session {
             .collect();
         let keep = self.model.pinned_prefix(&self.doc, &renamed);
         let doc = self.doc_mut();
-        for (id, names, kept, [in_order, by_place]) in pins {
+        for (id, names, kept, [in_order, by_place], pieces) in pins {
             if let Some(f) = doc.feature_mut(id) {
                 f.body_names = names;
                 f.kept_names = kept;
+                f.copy_pieces = pieces;
                 f.pattern_names_in_order = in_order;
                 f.pattern_names_by_place = by_place;
             }

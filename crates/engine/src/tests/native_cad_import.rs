@@ -420,6 +420,7 @@ fn a_rebuilt_history_that_cannot_be_inserted_falls_back_to_solids() {
         guessed_side_names: false,
         numbered_piece_order: false,
         name_kept_by: None,
+        copy_pieces: Vec::new(),
         section_face_order: false,
         section_whole_sides: false,
         equal_piece_by_place: false,

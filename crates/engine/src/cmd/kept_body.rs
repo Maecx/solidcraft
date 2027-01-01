@@ -806,6 +806,7 @@ fn names_from_the_file(s: &mut Session, again: &[KeptBody]) {
         // A name given since stays.
         if f.body_names == then.body_names {
             f.body_names.clone_from(&was.body_names);
+            f.copy_pieces.clone_from(&was.copy_pieces);
             f.pattern_names_by_place = was.pattern_names_by_place;
             f.pattern_names_in_order = was.pattern_names_in_order;
         } else if f.body_names.len() == then.body_names.len() && then.body_names.len() == was.body_names.len() {

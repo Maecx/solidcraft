@@ -1157,6 +1157,8 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             // record names a face the cut itself made. A cut or a join pasted without the feature
             // that made the body works on what the original left of it, and chooses anew.
             sketches.insert(f.id, id);
+            // And its copies' pieces keep the names stored for them (#39993).
+            nf.copy_pieces = f.copy_pieces_with(&sketches, &bodies);
             let kept =
                 |record: &Vec<(u64, String)>| matches!(nf.kind, FeatureKind::Split { .. }) || record.iter().all(|(id, _)| sketches.contains_key(id));
             let anew = f.name_kept_by.as_ref().is_some_and(|record| !kept(record));

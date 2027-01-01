@@ -935,6 +935,12 @@ impl crate::Feature {
         places
     }
 
+    /// [`crate::Feature::copy_pieces`] for a copy of this feature, whose sources have the ids `ids` gives.
+    pub fn copy_pieces_with(&self, ids: &BTreeMap<u64, u64>, bodies: &BTreeMap<String, String>) -> Vec<crate::CopyPiece> {
+        let id = |id: crate::FeatureId| ids.get(&id.0).map_or(id, |id| crate::FeatureId(*id));
+        self.copy_pieces.iter().map(|piece| crate::CopyPiece(id(piece.0), piece.1, remap_topology(&piece.2, ids, bodies))).collect()
+    }
+
     /// Remap references within the current design. Occurrence paths keep
     /// naming the same placements because no component is copied.
     pub fn remap_references_in_place(
@@ -1097,6 +1103,7 @@ impl crate::Feature {
         for n in &mut self.body_names {
             mapped_name(n, bodies);
         }
+        self.copy_pieces = self.copy_pieces_with(ids, bodies);
         for n in &mut self.participants {
             mapped_name(n, bodies);
         }

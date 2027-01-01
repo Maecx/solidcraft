@@ -3231,6 +3231,7 @@ fn edit_feature(s: &mut Session, p: &Value) -> Result<Value> {
         // The names a body is made with are checked as `body.rename` and the commands that make bodies check them.
         super::features::checked_body_names(&mut nf.body_names).map_err(|e| bad(cmd, e))?;
         nf.requested_body_names = nf.body_names.clone();
+        nf.copy_pieces.clear();
         while nf.requested_body_names.last().is_some_and(String::is_empty) {
             nf.requested_body_names.pop();
         }
@@ -8484,6 +8485,7 @@ fn redefine(s: &mut Session, p: &Value, named: Option<&Feature>) -> Result<Value
                 };
             } else {
                 slot.body_names = new.body_names.clone();
+                slot.copy_pieces.clear();
                 slot.requested_body_names = new.requested_body_names.clone();
                 super::kept_body::pin_hidden_names(&s.doc, &old, slot);
             }

@@ -5,13 +5,15 @@
 //! lets each keep its name ([`solidcraft_doc::pattern_with_names_followed`]). Every command ends
 //! there, so it doesn't matter which one made the change.
 //!
+//! A cut's new piece is numbered past the names of later copies ([`Session::number_pieces_past_copies`]).
+//!
 //! The copies' own numbers, which name their faces and edges, are kept there too
 //! ([`Session::keep_copy_places`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use solidcraft_doc::{Document, Model, ModelState, PatternPieces};
+use solidcraft_doc::{Document, Feature, FeatureKind, Model, ModelState, PatternPieces};
 
 use crate::Session;
 
@@ -165,6 +167,87 @@ impl Session {
             }
         }
         self.note_pattern_pieces();
+    }
+
+    /// Number the pieces a cut left anew past the names stored for the copies a later Pattern or Mirror
+    /// of features makes (#39993). A cut that started to leave another loose block in `Plate` called it
+    /// `Plate (2)`, as the first copy of the plate was, and the copy lost its name. A piece that was
+    /// away while the copy took the name stored for it is a new one too. Any other stored name stays:
+    /// in a saved design each body has the name stored for it, so none changes as it opens.
+    pub(crate) fn number_pieces_past_copies(&mut self) {
+        let copies = |f: &Feature| match &f.kind {
+            FeatureKind::Pattern { features, .. } | FeatureKind::Mirror { features, .. } => !features.is_empty(),
+            _ => false,
+        };
+        // The last feature that stores each name for a copy.
+        let mut later: HashMap<&str, usize> = HashMap::new();
+        for (i, f) in self.doc.features.iter().enumerate().filter(|(_, f)| copies(f)) {
+            later.extend(f.body_names.iter().map(|name| (name.trim(), i)).filter(|(name, _)| !name.is_empty()));
+        }
+        let Some(last) = later.values().max().copied() else { return };
+        // Whether the copy that `name` is stored for is there under another name.
+        let lost = |name: &str, copy: usize| {
+            let Some(f) = self.doc.features.get(copy) else { return false };
+            let Some(r) = self.model.result(f.id).filter(|r| r.error.is_none() && !r.skipped && !r.stale && !r.is_unkept()) else { return false };
+            let made = || r.state.bodies.iter().filter(|b| b.feature == f.id && !b.kept_removed);
+            !made().any(|b| b.name == name) && made().any(|b| !f.body_names.contains(&b.name))
+        };
+        // A body kept as it was saved hides the pieces of the rebuilt one by their names (#44285).
+        let kept = crate::cmd::kept_body::kept_as_saved(&self.doc).iter().filter_map(|k| self.doc.feature_index(k.base)).max();
+        let mut taken: Option<HashSet<String>> = None;
+        let mut numbered: Vec<(u64, Vec<String>)> = Vec::new();
+        for (i, f) in self
+            .doc
+            .features
+            .iter()
+            .enumerate()
+            .take(last)
+            .filter(|(i, f)| kept.is_none_or(|base| *i >= base) && solidcraft_doc::names_pieces_by_size(f))
+        {
+            let Some(r) = self.model.result(f.id).filter(|r| r.error.is_none() && !r.skipped && !r.stale && !r.is_unkept()) else { continue };
+            // Looked through when the names were last stored.
+            let before = self.made_bodies.get(&f.id);
+            if before.is_some_and(|(state, ..)| std::ptr::eq(std::sync::Weak::as_ptr(state), Arc::as_ptr(&r.state))) {
+                continue;
+            }
+            let made: Vec<_> = r.state.bodies.iter().filter(|b| b.feature == f.id && !b.kept_removed).collect();
+            let mut names = f.body_names.clone();
+            for (k, piece) in made.iter().enumerate() {
+                let Some(parent) = &piece.split_from else { continue };
+                let Some(copy) = later.get(piece.name.as_str()).copied().filter(|copy| *copy > i) else { continue };
+                let stored = f.body_names.get(k).is_some_and(|name| !name.trim().is_empty());
+                // Of a design just opened nothing says whether the piece is new.
+                let was_there = before.map(|(_, made, _)| made.contains(&piece.name));
+                if was_there == Some(true) || ((stored || was_there.is_none()) && !lost(&piece.name, copy)) {
+                    continue;
+                }
+                let taken = taken.get_or_insert_with(|| {
+                    let bodies = self.model.results.iter().flat_map(|r| r.state.bodies.iter().map(|b| b.name.clone()));
+                    bodies.chain(self.doc.features.iter().flat_map(|f| f.body_names.iter().cloned())).collect()
+                });
+                let Some(name) = (1..=taken.len().saturating_add(1)).map(|n| format!("{parent} ({n})")).find(|name| !taken.contains(name)) else {
+                    continue;
+                };
+                taken.insert(name.clone());
+                names.extend(made.iter().take(k.saturating_add(1)).skip(names.len()).map(|b| b.name.clone()));
+                if let Some(stored) = names.get_mut(k) {
+                    *stored = name;
+                }
+            }
+            if names != f.body_names {
+                numbered.push((f.id, names));
+            }
+        }
+        if numbered.is_empty() {
+            return;
+        }
+        for (id, names) in numbered {
+            if let Some(f) = self.doc_mut().feature_mut(id) {
+                f.body_names = names;
+            }
+        }
+        // Later steps find their bodies under other names now, unlike after the names are stored.
+        self.refresh();
     }
 
     /// Store where each Pattern and Mirror of features lays out its copies now, so that every copy
