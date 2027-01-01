@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.assemble.cancelled": "Assemble cancelled. Changes put back: {count}. Undo brings them back."
+  },
+  "ar": {
+    "ui.assemble.cancelled": "أُلغي التجميع. التغييرات التي أُرجعت: {count}. يعيدها «تراجع»."
+  },
+  "he": {
+    "ui.assemble.cancelled": "ההרכבה בוטלה. שינויים שהוחזרו: {count}. ״ביטול פעולה״ משחזר אותם."
+  },
+  "ja": {
+    "ui.assemble.cancelled": "アセンブルをキャンセルしました。取り消した変更: {count}。「元に戻す」で復元できます。"
+  },
+  "vi": {
+    "ui.assemble.cancelled": "Đã hủy lắp ráp. Số thay đổi đã bỏ: {count}. Dùng Hoàn tác để lấy lại."
+  },
+  "zh": {
+    "ui.assemble.cancelled": "已取消装配。撤回的更改数：{count}。使用“撤销”可恢复。"
+  },
+  "de": {
+    "ui.assemble.cancelled": "Zusammenbau abgebrochen. Zurückgesetzte Änderungen: {count}. „Rückgängig“ stellt sie wieder her."
+  },
+  "ko": {
+    "ui.assemble.cancelled": "조립을 취소했습니다. 되돌린 변경 수: {count}. 실행 취소로 다시 가져올 수 있습니다."
+  }
+}

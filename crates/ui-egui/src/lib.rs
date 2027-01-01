@@ -3136,6 +3136,12 @@ impl SolveApp {
                     let named = std::mem::take(&mut self.sketch_view_named);
                     self.open_sketch_camera(before, named);
                 }
+                // Cancel can drop a whole assembly: say so, and how to get it back (#45015).
+                "assemble.cancel" => {
+                    if let Some(steps) = v.get("steps").and_then(Value::as_u64).filter(|steps| *steps > 0) {
+                        self.set_status(tr!(self, "ui.assemble.cancelled", count = &steps.to_string()), false);
+                    }
+                }
                 "sketch.finish" | "sketch.cancel" => self.sketch_closed(v.get("sketch").and_then(Value::as_u64), id == "sketch.finish"),
                 // The sketch being edited has all new contents: a tool's picks named the old ones.
                 "sketch.replace" if v.get("sketch_id").and_then(Value::as_u64).is_some_and(|id| self.session.active_sketch == Some(id)) => {

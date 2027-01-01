@@ -363,3 +363,23 @@ fn form_tab_check_runs_the_cad_check() {
     assert_eq!(diagnostics["report"]["stage"], "complete", "{diagnostics}");
     crate::test_support::click(&mut h, "button:form.prototype.close");
 }
+
+/// Cancel Assemble says how many changes it put back and that Undo brings them back (#45015); a
+/// Cancel that had nothing to put back says nothing.
+#[test]
+fn cancel_assemble_says_what_it_put_back() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("assemble.begin", json!({})).unwrap();
+    h.app.status = None;
+    h.app.run("assemble.cancel", json!({})).unwrap();
+    assert!(h.app.status.is_none(), "nothing was put back: {:?}", h.app.status);
+
+    h.app.run("assemble.begin", json!({})).unwrap();
+    h.app.run("component.create", json!({"name": "A"})).unwrap();
+    h.app.run("component.create", json!({"name": "B", "parent": "root"})).unwrap();
+    h.app.run("assemble.cancel", json!({})).unwrap();
+    let (text, _, error) = h.app.status.clone().expect("Cancel says what it did");
+    assert_eq!(text, "Assemble cancelled. Changes put back: 2. Undo brings them back.");
+    assert!(!error);
+}
