@@ -9748,6 +9748,41 @@ fn copies_of_a_combine_keep_their_names_when_the_count_or_the_pieces_change() {
     assert_eq!(bodies_by_place(&s), plates_in_a_row(3), "two pieces each, computed");
 }
 
+/// #39993: the post has two holes, the second suppressed while the row is made, so each plate gets
+/// a second loose block only after the pattern stored its names. The third plate took the name of
+/// the second one's block. A plate is 40 · 40 · 5 less the post's 20 · 7 · 5, 7300 mm³; its blocks
+/// are 2 · 2 · 5 = 20 mm³, 10 from its side, and 3 · 2 · 5 = 30 mm³, 20 from its side.
+#[test]
+fn copies_keep_their_names_when_a_cut_splits_them_further_later() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 5, "body_name": "Plate", "name": "PlateBox"}));
+    let post = json!({"corner": [8, 6, -5], "length": 20, "width": 7, "height": 20, "operation": "new_body", "body_name": "Peg", "name": "PegF"});
+    run(&mut s, "solid.box", post);
+    for (name, x, length) in [("Hole1", 10, 2), ("Hole2", 20, 3)] {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"corner": [x, 9, -6], "length": length, "width": 2, "height": 40, "operation": "cut", "targets": ["Peg"], "name": name}),
+        );
+    }
+    cut_the_post(&mut s);
+    run(&mut s, "timeline.suppress", json!({"feature": "Hole2", "suppressed": true}));
+    row_of_plates(&mut s, "3");
+    let before = bodies_by_place(&s);
+    let places: Vec<_> = before.iter().map(|(x, _, volume)| (*x, *volume)).collect();
+    assert_eq!(places, [(0, 7300), (10, 20), (100, 7300), (110, 20), (200, 7300), (210, 20)], "{before:?}");
+    run(&mut s, "timeline.suppress", json!({"feature": "Hole2", "suppressed": false}));
+    let after = bodies_by_place(&s);
+    eprintln!("before {before:?}\nafter {after:?}");
+    for b in s.model.state().bodies.iter() {
+        eprintln!("{} <- {:?} {:?}", b.name, b.split_from, b.copied_from);
+    }
+    assert_eq!(after.len(), 9, "{after:?}");
+    for body in &before {
+        assert!(after.contains(body), "{body:?} is not in {after:?}");
+    }
+}
+
 /// A mirror makes one copy of each source, but its sources can be several: the copy of a second
 /// body took the name of the first copy's loose block. Mirrored across x = -10, the plate at
 /// 0..40 lands at -60..-20, its block at 24..26 at -46..-44, and the slab at 60..70 (10 · 10 · 5 =
