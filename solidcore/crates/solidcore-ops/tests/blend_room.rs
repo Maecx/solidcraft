@@ -8363,7 +8363,7 @@ fn a_chamfer_wider_than_the_ledge_before_a_wall_keeps_what_is_under_the_wall() {
     ] {
         let plate = make_box([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]).unwrap();
         let w = make_box([ledge, from, 10.0], [wall, to - from, 5.0]).unwrap();
-        let b = boolean(plate, w, BooleanOp::Union).unwrap().unwrap();
+        let b = boolean::boolean(plate, w, BooleanOp::Union).unwrap().unwrap();
         let before = b.volume(1e-12).unwrap();
         let edge = edges_at(&b, &[[0.0, 10.0, 10.0]]);
         blend_with(
