@@ -152,7 +152,6 @@ pub(super) fn rounds_crossing_at_an_opening(
         edges,
         each,
         edge_turns,
-        split,
     } = asked;
     if edges.len() < 2 {
         return Ok(None);
@@ -221,7 +220,6 @@ pub(super) fn rounds_crossing_at_an_opening(
             Corners::Filled,
             inner,
             InTurn::No,
-            split,
         )?
         .made;
         with_body(CALL, &alone, |_, b| {
@@ -290,7 +288,6 @@ mod tests {
         reason = "the tests' own closed forms"
     )]
     use super::*;
-    use crate::blend::SplitEnds;
     use solidcore::blend::fillet_solver::p5::is_concave_edge;
 
     /// A block 20 x 12 x 10 with a slot `width` wide and 6 deep along x, and the two edges at the
@@ -330,7 +327,6 @@ mod tests {
                 edges: &feet,
                 each: &[2.0; 2],
                 edge_turns: &[],
-                split: SplitEnds::No,
             };
             let made = rounds_crossing_at_an_opening(&body, asked, BlendOptions::default());
             assert!(made.unwrap().is_none(), "{width}");
