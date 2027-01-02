@@ -8330,3 +8330,58 @@ fn a_corner_keeps_its_ball_when_a_round_runs_past_a_narrow_wall_at_its_other_end
         );
     }
 }
+
+/// tangency-labs/solidcraft#46684: a wall `wall` thick and 5 high stands `ledge` in from the edge
+/// `x = 0` of a plate 20 x 20 x 10, from `y = from` to `to`. A chamfer of `d` of that edge, rolled
+/// past the wall's foot, takes its triangle `d^2 / 2` along the edge's 20, less what is under the
+/// wall: the triangle of `d - ledge` along the wall. So a wall over the whole edge keeps what is
+/// under it, as one over part of the edge does.
+#[test]
+fn a_chamfer_wider_than_the_ledge_before_a_wall_keeps_what_is_under_the_wall() {
+    all_fixes();
+    for (label, ledge, wall, from, to, d) in [
+        ("fits the ledge", 2.0, 3.0, 0.0, 20.0, 1.5),
+        ("part of the edge", 2.0, 3.0, 5.0, 15.0, 3.2),
+        ("whole edge", 2.0, 3.0, 0.0, 20.0, 3.2),
+        ("whole edge, just past the foot", 2.0, 3.0, 0.0, 20.0, 2.1),
+        (
+            "whole edge, to the plate's far side",
+            2.0,
+            18.0,
+            0.0,
+            20.0,
+            3.2,
+        ),
+        (
+            "whole edge, past a thin wall's half",
+            3.0,
+            4.0,
+            0.0,
+            20.0,
+            6.0,
+        ),
+    ] {
+        let plate = make_box([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]).unwrap();
+        let w = make_box([ledge, from, 10.0], [wall, to - from, 5.0]).unwrap();
+        let b = boolean(plate, w, BooleanOp::Union).unwrap().unwrap();
+        let before = b.volume(1e-12).unwrap();
+        let edge = edges_at(&b, &[[0.0, 10.0, 10.0]]);
+        blend_with(
+            &b,
+            Blend::Chamfer,
+            &edge,
+            &[d],
+            &[],
+            Corners::Filled,
+            roll_past(),
+        )
+        .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        let report = b.check(CheckLevel::All).unwrap();
+        assert!(report.is_valid(), "{label}: {report}");
+        assert_eq!(b.solid_count().unwrap(), 1, "{label}");
+        let under = (d - ledge).max(0.0);
+        let want = 0.5 * (d * d * 20.0 - under * under * (to - from));
+        let got = before - b.volume(1e-12).unwrap();
+        assert!((got - want).abs() < 1e-6, "{label}: took {got}, not {want}");
+    }
+}
