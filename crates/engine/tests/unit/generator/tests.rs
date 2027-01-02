@@ -474,3 +474,20 @@ fn library_generator_roots_are_sorted_and_use_the_newest_release() {
         ]
     );
 }
+
+/// A library folder with `count` package folders (empty manifests), and its `parts-libraries` root.
+fn library_with(count: usize) -> tempfile::TempDir {
+    let base = tempfile::tempdir().unwrap();
+    for i in 0..count {
+        let folder = base.path().join(format!("acme.parts/1.0.0/top/p{i:04}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("generator.toml"), "").unwrap();
+    }
+    base
+}
+
+#[test]
+fn a_library_with_more_than_256_generators_lists_them_all() {
+    let libraries = library_with(315);
+    assert_eq!(super::installed::roots_in(None, Some(libraries.path())).len(), 315);
+}
