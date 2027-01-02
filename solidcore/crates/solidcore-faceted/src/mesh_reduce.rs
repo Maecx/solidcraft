@@ -651,10 +651,11 @@ fn queue_vertex(
 ///
 /// # Errors
 /// Returns an error for malformed indices, non-finite data, numerically uncertain triangles, an all-degenerate mesh,
-/// oppositely wound duplicate faces, edges shared by more
+/// a face given both ways round that no neighbour settles, edges shared by more
 /// than two distinct faces or with inconsistent winding, or zero-area facets whose
 /// removal would open a sealed edge and that no facet with area can absorb.
-/// Redundant facets are removed; the first copy keeps its corner normals.
+/// Redundant facets are removed; the first copy keeps its corner normals. Of a facet given
+/// both ways round, the first copy that continues its neighbours' winding stays.
 pub fn reduce_mesh(
     positions: &[[f64; 3]],
     indices: &[u32],
@@ -2024,6 +2025,101 @@ mod tests {
         assert_eq!(actual.positions, expected.positions);
         assert_eq!(actual.indices, expected.indices);
         assert_eq!(actual.corner_normals, expected.corner_normals);
+    }
+
+    /// `indices` with each of `faces` given again the other way round, before or after the rest.
+    fn with_reversed(indices: &[u32], faces: &[usize], before: bool) -> Vec<u32> {
+        let mut extra = Vec::new();
+        for &face in faces {
+            let [a, b, c] = [0, 1, 2].map(|corner| indices[face * 3 + corner]);
+            extra.extend([b, a, c]);
+        }
+        if before {
+            extra.extend_from_slice(indices);
+            extra
+        } else {
+            [indices, &extra].concat()
+        }
+    }
+
+    /// A cube with facets also given the other way round is the cube: the facets beside each one
+    /// say which copy is the surface, wherever the copies are listed. One facet, two that share
+    /// an edge, and a whole side, whose inner facets only meet other two-sided ones.
+    #[test]
+    fn a_facet_given_both_ways_round_keeps_the_copy_that_fits_its_neighbours() {
+        let (positions, unique) = grid_cube(4);
+        let expected = reduce_mesh(&positions, &unique, None, 48).unwrap();
+        assert!(expected.reduced_triangles < expected.original_triangles);
+        let side: Vec<usize> = (0..32).collect();
+        for faces in [&[5][..], &[4, 5], &side] {
+            for before in [false, true] {
+                let doubled = with_reversed(&unique, faces, before);
+                let actual = reduce_mesh(&positions, &doubled, None, 48).unwrap();
+                assert_eq!(actual.removed_duplicate_triangles, faces.len());
+                assert_eq!(actual.original_triangles, 192 + faces.len());
+                assert_eq!(actual.indices, expected.indices, "{faces:?} {before}");
+                assert_eq!(actual.positions, expected.positions);
+                assert!(actual.closed);
+            }
+        }
+    }
+
+    /// Each copy brings its own corner normals, and the copy that stays keeps its own.
+    #[test]
+    fn a_facet_given_both_ways_round_keeps_the_normals_of_the_copy_that_stays() {
+        let (positions, unique) = grid(1);
+        let doubled = with_reversed(&unique, &[0], true);
+        let mut normals = vec![[0., 0., 1.]; doubled.len()];
+        normals[..3].fill([0., 0., -1.]);
+        let reduced = reduce_mesh(&positions, &doubled, Some(&normals), 2).unwrap();
+        assert_eq!(reduced.indices, unique);
+        assert_eq!(reduced.corner_normals, Some(normals[3..].to_vec()));
+        assert_eq!(reduced.removed_duplicate_triangles, 1);
+    }
+
+    /// Nothing says which way round these run, so none of them is guessed: a lone two-sided
+    /// facet, a sheet doubled throughout, and a wall two closed cells share.
+    #[test]
+    fn a_facet_given_both_ways_round_is_refused_when_its_neighbours_do_not_settle_it() {
+        let (sheet, one_sided) = grid(2);
+        let doubled = with_reversed(&one_sided, &(0..8).collect::<Vec<_>>(), false);
+        let corners = [
+            [0., 0., 0.],
+            [2., 0., 0.],
+            [0., 2., 0.],
+            [0., 0., 2.],
+            [0., 0., -2.],
+        ];
+        // Two outward tetrahedra on either side of the facet 0 1 2.
+        let cells = [
+            0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3, 0, 1, 2, 1, 0, 4, 2, 1, 4, 0, 2, 4,
+        ];
+        for (positions, indices) in [
+            (&corners[..], &[0, 1, 2, 1, 0, 2][..]),
+            (&sheet, &doubled),
+            (&corners, &cells),
+        ] {
+            let error = reduce_mesh(positions, indices, None, 1).unwrap_err();
+            assert!(
+                error.to_string().contains("oppositely wound duplicate"),
+                "{error}"
+            );
+        }
+    }
+
+    /// Whichever copies stayed, an edge of many two-sided facets could not be reduced, so it is
+    /// refused before each facet is compared with every other.
+    #[test]
+    fn two_sided_facets_crowding_one_edge_are_refused_without_comparing_them_all() {
+        let mut positions = vec![[0., 0., 0.], [0., 0., 1.]];
+        let mut indices = Vec::new();
+        for k in 0..30_000_u32 {
+            positions.push([1., f64::from(k), 0.]);
+            indices.extend([0, 1, k + 2, 1, 0, k + 2]);
+        }
+        indices.extend([0, 1, 2]);
+        let error = reduce_mesh(&positions, &indices, None, 1).unwrap_err();
+        assert!(error.to_string().contains("non-manifold"), "{error}");
     }
 
     #[test]

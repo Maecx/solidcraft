@@ -198,6 +198,32 @@ fn reduction_reports_zero_area_cleanup_without_editing_the_source() {
     assert!(reduced.is_closed_mesh());
 }
 
+/// #32250: a closed mesh with one triangle given again the other way round. The triangles beside
+/// it say which copy is the surface, so the reduced mesh is the closed 20 mm box, outward.
+#[test]
+fn reduction_drops_a_triangle_repeated_the_other_way_round() {
+    let mut s = subdivided_box();
+    let FeatureKind::MeshImport { meshes, .. } = &mut s.doc_mut().features[0].kind else { panic!("mesh") };
+    let m = &mut meshes[0];
+    let mut triangles = m.triangles.to_vec();
+    let [a, b, c] = [triangles[0], triangles[1], triangles[2]];
+    triangles.extend([b, a, c]);
+    m.triangles = triangles.into();
+    s.refresh();
+    let volume = {
+        let mut clean = subdivided_box();
+        clean.refresh();
+        let state = clean.model.state();
+        solidcraft_kernel::measure(&state.body("Mesh").unwrap().body).unwrap().volume
+    };
+    let reply = run(&mut s, "mesh.reduce", json!({"body":"Mesh","percentage":40}));
+    let state = s.model.state();
+    assert_eq!(state.body("Mesh").unwrap().body.triangle_mesh().unwrap().1.len(), 6 * 32 + 1, "the source keeps both copies");
+    let reduced = &state.body(reply["created_bodies"][0].as_str().unwrap()).unwrap().body;
+    assert!(reduced.is_closed_mesh());
+    assert!((solidcraft_kernel::measure(reduced).unwrap().volume - volume).abs() < 1e-6 * volume);
+}
+
 #[test]
 fn reduction_refusal_identifies_the_original_uncertain_triangle() {
     let mut s = subdivided_box();

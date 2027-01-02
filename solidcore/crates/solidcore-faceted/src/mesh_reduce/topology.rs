@@ -145,21 +145,126 @@ fn sort_records<T: Ord>(items: &mut [T], cancel: &mut impl FnMut() -> bool) -> R
     check_cancel(cancel)
 }
 
-/// A repeated facet must run the same way as the first one given. Its corner normals are not
+/// Whether two copies of one facet run the same way round. Their corner normals are not
 /// compared: they shade the surface and place nothing, and a scan that holds a facet twice
 /// often shades the two copies differently. The first copy stays, with its own normals.
-fn check_duplicate(indices: &[u32], first: usize, other: usize) -> Result<()> {
+fn same_winding(indices: &[u32], first: usize, other: usize) -> Result<bool> {
     let a = triangle_at(indices, first).ok_or_else(|| invariant("missing original triangle"))?;
     let b = triangle_at(indices, other).ok_or_else(|| invariant("missing duplicate triangle"))?;
     let start = a
         .iter()
         .position(|vertex| b.first() == Some(vertex))
         .ok_or_else(|| invariant("mismatched duplicate vertices"))?;
-    for corner in 0..3 {
-        let original = (start + corner) % 3;
-        if a.get(original) != b.get(corner) {
-            return Err(invalid("oppositely wound duplicate triangle"));
+    Ok((0..3).all(|corner| a.get((start + corner) % 3) == b.get(corner)))
+}
+
+/// A facet given both ways round: the first copy of each winding. Neither is
+/// retained until `settle_windings` picks one.
+struct TwoSided {
+    copies: [usize; 2],
+    /// Which copies continue the winding of a settled facet across an edge.
+    fits: [bool; 2],
+    settled: bool,
+}
+
+/// Keep, of each facet given both ways round, the copy that continues the
+/// winding of the facets beside it. A settled facet in turn settles the
+/// two-sided facets beside it, so a patch of them is settled from its rim.
+///
+/// # Errors
+/// Nothing beside the facet settles it (a lone two-sided facet, a sheet doubled
+/// throughout), or its neighbours disagree (a wall between two closed cells).
+/// Keeping either copy would then be a guess.
+fn settle_windings(
+    indices: &[u32],
+    retained: &mut [bool],
+    two_sided: &mut [TwoSided],
+    cancel: &mut impl FnMut() -> bool,
+) -> Result<()> {
+    if two_sided.is_empty() {
+        return Ok(());
+    }
+    // The edges of each slot's first copy; the other copy runs them backwards.
+    let mut edges = buffer(
+        two_sided
+            .len()
+            .checked_mul(3)
+            .ok_or_else(|| invalid("mesh topology is too large"))?,
+    )?;
+    for (slot, facet) in two_sided.iter().enumerate() {
+        check_stride(slot, cancel)?;
+        let [first, _] = facet.copies;
+        let tri =
+            triangle_at(indices, first).ok_or_else(|| invariant("missing two-sided facet"))?;
+        edges.extend(triangle_edge_records(slot, tri));
+    }
+    sort_records(&mut edges, cancel)?;
+    // Whichever copies stay, an edge of three facets is refused. Refusing it here also
+    // leaves at most two facets to look at per edge below.
+    if edges
+        .iter()
+        .zip(edges.iter().skip(2))
+        .any(|(first, third)| first.0 == third.0)
+    {
+        return Err(invalid("non-manifold or inconsistently wound edge"));
+    }
+    let mut ready = buffer(two_sided.len())?;
+    // Tell the two-sided facets on the edges of a settled one which copy fits it.
+    let spread = |tri: [u32; 3], two_sided: &mut [TwoSided], ready: &mut Vec<usize>| {
+        for (key, direction) in triangle_edge_records(0, tri) {
+            let start = edges.partition_point(|record| record.0 < key);
+            let beside = edges.get(start..).unwrap_or_default();
+            for &(_, record) in beside.iter().take_while(|record| record.0 == key) {
+                let slot = record >> 1;
+                let facet = two_sided
+                    .get_mut(slot)
+                    .ok_or_else(|| invariant("invalid two-sided slot"))?;
+                if facet.settled {
+                    continue;
+                }
+                if facet.fits == [false; 2] {
+                    ready.push(slot);
+                }
+                // Facets that agree run their shared edge in opposite directions.
+                let [first, other] = &mut facet.fits;
+                *(if record & 1 == direction {
+                    other
+                } else {
+                    first
+                }) = true;
+            }
         }
+        Ok(())
+    };
+    for (face, &kept) in retained.iter().enumerate() {
+        check_stride(face, cancel)?;
+        if kept {
+            let tri = triangle_at(indices, face).ok_or_else(|| invariant("missing facet"))?;
+            spread(tri, two_sided, &mut ready)?;
+        }
+    }
+    let mut next = 0;
+    while let Some(&slot) = ready.get(next) {
+        check_stride(next, cancel)?;
+        next += 1;
+        let facet = two_sided
+            .get_mut(slot)
+            .ok_or_else(|| invariant("invalid two-sided slot"))?;
+        let [first, other] = facet.copies;
+        let keep = match facet.fits {
+            [true, false] => first,
+            [false, true] => other,
+            _ => return Err(invalid("oppositely wound duplicate triangle")),
+        };
+        facet.settled = true;
+        *retained
+            .get_mut(keep)
+            .ok_or_else(|| invariant("invalid two-sided facet"))? = true;
+        let tri = triangle_at(indices, keep).ok_or_else(|| invariant("missing two-sided facet"))?;
+        spread(tri, two_sided, &mut ready)?;
+    }
+    if ready.len() != two_sided.len() {
+        return Err(invalid("oppositely wound duplicate triangle"));
     }
     Ok(())
 }
@@ -277,10 +382,25 @@ fn prepare(
         }
         sort_records(&mut faces, cancel)?;
         let mut first = None;
+        let mut two_sided = Vec::new();
+        let mut two_sided_group = false;
         for (i, &(key, face)) in faces.iter().enumerate() {
             check_stride(i, cancel)?;
             if let Some((_, original)) = first.filter(|(previous, _)| *previous == key) {
-                check_duplicate(indices, original, face)?;
+                if !same_winding(indices, original, face)? && !two_sided_group {
+                    two_sided_group = true;
+                    *retained
+                        .get_mut(original)
+                        .ok_or_else(|| invariant("invalid duplicate slot"))? = false;
+                    two_sided
+                        .try_reserve(1)
+                        .map_err(|_| invalid("mesh topology is too large"))?;
+                    two_sided.push(TwoSided {
+                        copies: [original, face],
+                        fits: [false; 2],
+                        settled: false,
+                    });
+                }
                 *retained
                     .get_mut(face)
                     .ok_or_else(|| invariant("invalid duplicate slot"))? = false;
@@ -289,8 +409,11 @@ fn prepare(
                     .ok_or_else(|| invariant("duplicate count underflow"))?;
             } else {
                 first = Some((key, face));
+                two_sided_group = false;
             }
         }
+        drop(faces);
+        settle_windings(indices, &mut retained, &mut two_sided, cancel)?;
     }
 
     let removed_degenerate_triangles = degenerate_faces.len();
